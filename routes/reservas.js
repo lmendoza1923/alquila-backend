@@ -482,6 +482,12 @@ router.get('/', auth, async (req, res) => {
     if (req.user.rol === 'admin') {
       query = `
         SELECT r.*, 
+               (SELECT u1.nombre FROM usuarios u1 WHERE u1.id = r.repartidor_entrega_id) AS repartidor_entrega_nombre,
+               (SELECT u2.nombre FROM usuarios u2 WHERE u2.id = r.repartidor_retiro_id) AS repartidor_retiro_nombre,
+               COALESCE(
+                 (SELECT json_agg(h.* ORDER BY h.fecha_hora ASC) FROM reserva_despacho_historial h WHERE h.reserva_id = r.id),
+                 '[]'::json
+               ) AS despacho_historial,
                COALESCE(
                  (SELECT json_agg(p.* ORDER BY p.creado_en ASC) FROM pagos p WHERE p.reserva_id = r.id),
                  '[]'::json
@@ -795,7 +801,8 @@ router.put('/:id', admin, async (req, res) => {
     const {
       fecha_inicio, fecha_fin,
       alias_cliente, nombre_cliente, cedula_cliente, email_cliente, telefono_cliente,
-      provincia, direccion_entrega, notas, estado, total, items, cliente_id
+      provincia, direccion_entrega, notas, estado, total, items, cliente_id,
+      repartidor_entrega_id, repartidor_retiro_id, estado_despacho
     } = req.body;
 
     const estados = ['pendiente','confirmada','activa','completada','cancelada'];
@@ -843,8 +850,11 @@ router.put('/:id', admin, async (req, res) => {
       `UPDATE reservas 
        SET fecha_inicio=$1, fecha_fin=$2, alias_cliente=$3, nombre_cliente=$4, cedula_cliente=$5, email_cliente=$6, 
            telefono_cliente=$7, direccion_entrega=$8, notas=$9, estado=$10, total=COALESCE($11, total),
-           cliente_id=COALESCE($12, cliente_id), provincia=COALESCE($13, provincia, 'Panamá')
-       WHERE id=$14 RETURNING *`,
+           cliente_id=COALESCE($12, cliente_id), provincia=COALESCE($13, provincia, 'Panamá'),
+           repartidor_entrega_id=CASE WHEN $14::text = 'NULL' THEN NULL WHEN $14::uuid IS NOT NULL THEN $14::uuid ELSE repartidor_entrega_id END,
+           repartidor_retiro_id=CASE WHEN $15::text = 'NULL' THEN NULL WHEN $15::uuid IS NOT NULL THEN $15::uuid ELSE repartidor_retiro_id END,
+           estado_despacho=COALESCE($16, estado_despacho, 'pendiente')
+       WHERE id=$17 RETURNING *`,
       [
         fInicio,
         fFin,
@@ -859,6 +869,9 @@ router.put('/:id', admin, async (req, res) => {
         (total !== undefined && total !== null && !isNaN(total)) ? parseFloat(total) : null,
         cliente_id !== undefined ? cliente_id : null,
         provActualizada,
+        repartidor_entrega_id !== undefined ? (repartidor_entrega_id || 'NULL') : null,
+        repartidor_retiro_id !== undefined ? (repartidor_retiro_id || 'NULL') : null,
+        estado_despacho !== undefined ? estado_despacho : null,
         req.params.id
       ]
     );

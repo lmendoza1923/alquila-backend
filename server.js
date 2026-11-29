@@ -22,6 +22,7 @@ app.use('/api/configuracion',   require('./routes/configuracion'));
 app.use('/api/google-calendar', require('./routes/googleCalendar'));
 app.use('/api/clientes',        require('./routes/clientes'));
 app.use('/api/sucursales',      require('./routes/sucursales'));
+app.use('/api/despacho',        require('./routes/despacho'));
 app.use('/api/deploy',          require('./routes/deploy'));
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));

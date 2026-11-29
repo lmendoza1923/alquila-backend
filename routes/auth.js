@@ -97,4 +97,96 @@ router.put('/change-password', auth, async (req, res) => {
   }
 });
 
+// Crear repartidor / despachador (solo administradores)
+router.post('/repartidores', admin, async (req, res) => {
+  try {
+    const { nombre, email, password, telefono } = req.body;
+    if (!nombre || !email || !password) {
+      return res.status(400).json({ error: 'Nombre, email y contraseña son obligatorios' });
+    }
+
+    const existe = await db.query('SELECT id FROM usuarios WHERE LOWER(email) = LOWER($1)', [email.trim()]);
+    if (existe.rows.length) {
+      return res.status(409).json({ error: 'Ya existe un usuario con este correo electrónico' });
+    }
+
+    const hash = await bcrypt.hash(password.trim(), 10);
+    const result = await db.query(
+      `INSERT INTO usuarios (nombre, email, password_hash, telefono, rol, activo)
+       VALUES ($1, $2, $3, $4, 'repartidor', true)
+       RETURNING id, nombre, email, telefono, rol, activo, creado_en`,
+      [nombre.trim(), email.trim().toLowerCase(), hash, telefono ? telefono.trim() : null]
+    );
+
+    res.status(201).json({
+      message: 'Repartidor creado exitosamente',
+      usuario: result.rows[0]
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Actualizar repartidor (solo administradores)
+router.put('/repartidores/:id', admin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { nombre, email, telefono, password, activo } = req.body;
+
+    const existRes = await db.query('SELECT * FROM usuarios WHERE id = $1', [id]);
+    if (!existRes.rows.length) {
+      return res.status(404).json({ error: 'Usuario no encontrado' });
+    }
+
+    if (email) {
+      const emailCheck = await db.query('SELECT id FROM usuarios WHERE LOWER(email) = LOWER($1) AND id != $2', [email.trim(), id]);
+      if (emailCheck.rows.length) {
+        return res.status(409).json({ error: 'El correo electrónico ya está en uso por otro usuario' });
+      }
+    }
+
+    let updateFields = ['nombre = COALESCE($1, nombre)', 'telefono = COALESCE($2, telefono)', 'activo = COALESCE($3, activo)'];
+    let params = [nombre ? nombre.trim() : null, telefono ? telefono.trim() : null, activo !== undefined ? activo : null];
+
+    if (email) {
+      params.push(email.trim().toLowerCase());
+      updateFields.push(`email = $${params.length}`);
+    }
+
+    if (password && password.trim().length >= 6) {
+      const newHash = await bcrypt.hash(password.trim(), 10);
+      params.push(newHash);
+      updateFields.push(`password_hash = $${params.length}`);
+    }
+
+    params.push(id);
+    const query = `
+      UPDATE usuarios 
+      SET ${updateFields.join(', ')} 
+      WHERE id = $${params.length} 
+      RETURNING id, nombre, email, telefono, rol, activo, creado_en
+    `;
+    const result = await db.query(query, params);
+
+    res.json({
+      message: 'Repartidor actualizado correctamente',
+      usuario: result.rows[0]
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Desactivar / eliminar repartidor
+router.delete('/repartidores/:id', admin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    // Desactivar usuario
+    await db.query('UPDATE usuarios SET activo = false WHERE id = $1', [id]);
+    res.json({ message: 'Repartidor desactivado correctamente' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 module.exports = router;
