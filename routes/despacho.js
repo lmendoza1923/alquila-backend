@@ -111,7 +111,7 @@ router.get('/entregas', auth, async (req, res) => {
       LEFT JOIN combos c ON c.id = ri.combo_id
       ${whereClause}
       GROUP BY r.id, u1.nombre, u1.telefono, u2.nombre, u2.telefono
-      ORDER BY r.fecha_inicio ASC, r.creado_en DESC
+      ORDER BY r.fecha_inicio ASC, (r.hora_entrega IS NULL), r.hora_entrega ASC, r.creado_en DESC
     `;
 
     const result = await db.query(query, params);
@@ -282,37 +282,58 @@ router.post('/reserva/:id/paso', auth, async (req, res) => {
 });
 
 /**
- * Asignar repartidores a una reserva (Admin)
- * Permite asignar repartidor_entrega y repartidor_retiro de forma independiente
+ * Asignar repartidores y hora de entrega/retiro a una reserva (Admin)
+ * Permite asignar repartidor_entrega, repartidor_retiro y horas de forma flexible
  */
 router.put('/reserva/:id/asignar', admin, async (req, res) => {
   try {
     const { id } = req.params;
-    const { repartidor_entrega_id, repartidor_retiro_id } = req.body;
+    const { repartidor_entrega_id, repartidor_retiro_id, hora_entrega, hora_retiro } = req.body;
 
+    const fields = [];
+    const values = [];
+    let idx = 1;
+
+    if (repartidor_entrega_id !== undefined) {
+      fields.push(`repartidor_entrega_id = $${idx++}`);
+      values.push(repartidor_entrega_id || null);
+    }
+    if (repartidor_retiro_id !== undefined) {
+      fields.push(`repartidor_retiro_id = $${idx++}`);
+      values.push(repartidor_retiro_id || null);
+    }
+    if (hora_entrega !== undefined) {
+      fields.push(`hora_entrega = $${idx++}`);
+      values.push(hora_entrega ? hora_entrega.trim() : null);
+    }
+    if (hora_retiro !== undefined) {
+      fields.push(`hora_retiro = $${idx++}`);
+      values.push(hora_retiro ? hora_retiro.trim() : null);
+    }
+
+    if (fields.length === 0) {
+      return res.status(400).json({ error: 'No se enviaron campos para actualizar.' });
+    }
+
+    values.push(id);
     const query = `
       UPDATE reservas
-      SET repartidor_entrega_id = $1,
-          repartidor_retiro_id = $2
-      WHERE id = $3
-      RETURNING id, repartidor_entrega_id, repartidor_retiro_id, estado_despacho
+      SET ${fields.join(', ')}
+      WHERE id = $${idx}
+      RETURNING id, repartidor_entrega_id, repartidor_retiro_id, hora_entrega, hora_retiro, estado_despacho
     `;
-    const result = await db.query(query, [
-      repartidor_entrega_id || null,
-      repartidor_retiro_id || null,
-      id
-    ]);
+    const result = await db.query(query, values);
 
     if (!result.rows.length) {
       return res.status(404).json({ error: 'Reserva no encontrada.' });
     }
 
     res.json({
-      message: 'Repartidores asignados correctamente.',
+      message: 'Datos de despacho asignados correctamente.',
       reserva: result.rows[0]
     });
   } catch (err) {
-    console.error('[Despacho] Error en asignar repartidores:', err);
+    console.error('[Despacho] Error en asignar repartidores/hora:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -336,14 +357,34 @@ router.get('/repartidores', auth, async (req, res) => {
 });
 
 /**
- * Reporte de pérdidas / faltantes detectados en retiros (Admin)
+ * Conteo de alertas de faltantes no resueltos para el punto rojo en Navbar (Admin)
+ */
+router.get('/alertas-count', auth, async (req, res) => {
+  try {
+    const query = `
+      SELECT COUNT(DISTINCT h.reserva_id) AS total_alertas
+      FROM reserva_despacho_historial h
+      WHERE jsonb_array_length(h.faltantes) > 0
+    `;
+    const result = await db.query(query);
+    const total = parseInt(result.rows[0]?.total_alertas || 0, 10);
+    res.json({ total_alertas: total });
+  } catch (err) {
+    console.error('[Despacho] Error en /alertas-count:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * Reporte de pérdidas / faltantes detectados en Carga, Entrega o Retiro (Admin)
  */
 router.get('/reporte-perdidas', admin, async (req, res) => {
   try {
     const query = `
       SELECT h.id AS historial_id,
              h.fecha_hora,
-             h.usuario_nombre AS retirado_por,
+             h.tipo_proceso,
+             h.usuario_nombre,
              h.observaciones,
              h.faltantes,
              r.id AS reserva_id,
@@ -353,12 +394,14 @@ router.get('/reporte-perdidas', admin, async (req, res) => {
              r.fecha_inicio,
              r.fecha_fin,
              r.provincia,
-             u_ent.nombre AS entregado_por
+             r.hora_entrega,
+             u_ent.nombre AS entregado_por,
+             u_ret.nombre AS retirado_por
       FROM reserva_despacho_historial h
       JOIN reservas r ON r.id = h.reserva_id
       LEFT JOIN usuarios u_ent ON u_ent.id = r.repartidor_entrega_id
-      WHERE h.tipo_proceso = 'retiro' 
-        AND jsonb_array_length(h.faltantes) > 0
+      LEFT JOIN usuarios u_ret ON u_ret.id = r.repartidor_retiro_id
+      WHERE jsonb_array_length(h.faltantes) > 0
       ORDER BY h.fecha_hora DESC
     `;
     const result = await db.query(query);
