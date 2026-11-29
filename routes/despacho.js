@@ -12,29 +12,50 @@ router.get('/entregas', auth, async (req, res) => {
     const esAdmin = req.user.rol === 'admin';
     const userId = req.user.id;
 
+    // Regla 1: Si es repartidor, solo se le permite ver la fecha actual (HOY)
+    const todayStr = new Date().toLocaleDateString('en-CA');
+    const fechaEfectiva = esAdmin ? (fecha || todayStr) : todayStr;
+
     let whereConditions = ["r.estado != 'cancelada'"];
     let params = [];
 
-    // Filtro por repartidor
+    // Agregamos fechaEfectiva como parámetro 1 siempre
+    params.push(fechaEfectiva);
+    const fIdx = params.length; // $1
+
+    // Filtro por repartidor y regla de retiro al día siguiente
     if (!esAdmin) {
       params.push(userId);
-      whereConditions.push(`(r.repartidor_entrega_id = $${params.length} OR r.repartidor_retiro_id = $${params.length})`);
-    } else if (repartidor_id && repartidor_id !== 'todos') {
-      params.push(repartidor_id);
-      whereConditions.push(`(r.repartidor_entrega_id = $${params.length} OR r.repartidor_retiro_id = $${params.length})`);
-    }
+      const uIdx = params.length; // $2
 
-    // Filtro por fecha (por defecto hoy, o fecha específica si se pasa)
-    if (fecha) {
-      params.push(fecha);
-      const pIdx = params.length;
-      // Una reserva aplica si inicia en esa fecha (entrega) o termina en esa fecha (retiro) o está activa
+      // El repartidor solo ve lo que le corresponde HOY:
+      // Entrega si hoy es la fecha_inicio, o retiro si hoy es fecha_fin + 1 día (o pendientes)
+      whereConditions.push(`(
+        (r.repartidor_entrega_id = $${uIdx} AND r.fecha_inicio = $${fIdx}::date)
+        OR
+        (r.repartidor_retiro_id = $${uIdx} AND (COALESCE(r.fecha_fin, r.fecha_inicio) + INTERVAL '1 day')::date = $${fIdx}::date)
+        OR
+        (r.repartidor_entrega_id = $${uIdx} AND r.estado_despacho IN ('pendiente', 'cargado') AND r.fecha_inicio <= $${fIdx}::date)
+        OR
+        (r.repartidor_retiro_id = $${uIdx} AND r.estado_despacho = 'entregado' AND (COALESCE(r.fecha_fin, r.fecha_inicio) + INTERVAL '1 day')::date <= $${fIdx}::date)
+      )`);
+    } else {
+      if (repartidor_id && repartidor_id !== 'todos') {
+        params.push(repartidor_id);
+        const rIdx = params.length;
+        whereConditions.push(`(r.repartidor_entrega_id = $${rIdx} OR r.repartidor_retiro_id = $${rIdx})`);
+      }
+
       if (filtro === 'entrega') {
-        whereConditions.push(`r.fecha_inicio = $${pIdx}`);
+        whereConditions.push(`r.fecha_inicio = $${fIdx}::date`);
       } else if (filtro === 'retiro') {
-        whereConditions.push(`r.fecha_fin = $${pIdx}`);
+        whereConditions.push(`(COALESCE(r.fecha_fin, r.fecha_inicio) + INTERVAL '1 day')::date = $${fIdx}::date`);
       } else {
-        whereConditions.push(`(r.fecha_inicio = $${pIdx} OR r.fecha_fin = $${pIdx} OR ($${pIdx} >= r.fecha_inicio AND $${pIdx} <= r.fecha_fin))`);
+        whereConditions.push(`(
+          r.fecha_inicio = $${fIdx}::date 
+          OR (COALESCE(r.fecha_fin, r.fecha_inicio) + INTERVAL '1 day')::date = $${fIdx}::date
+          OR ($${fIdx}::date >= r.fecha_inicio AND $${fIdx}::date <= (COALESCE(r.fecha_fin, r.fecha_inicio) + INTERVAL '1 day')::date)
+        )`);
       }
     }
 
@@ -42,6 +63,12 @@ router.get('/entregas', auth, async (req, res) => {
 
     const query = `
       SELECT r.*,
+             TO_CHAR((COALESCE(r.fecha_fin, r.fecha_inicio) + INTERVAL '1 day')::date, 'YYYY-MM-DD') AS fecha_retiro_programada,
+             CASE 
+               WHEN (COALESCE(r.fecha_fin, r.fecha_inicio) + INTERVAL '1 day')::date = $${fIdx}::date THEN 'retiro'
+               WHEN r.fecha_inicio = $${fIdx}::date THEN 'entrega'
+               ELSE 'activo'
+             END AS tarea_del_dia,
              u1.nombre AS repartidor_entrega_nombre,
              u1.telefono AS repartidor_entrega_telefono,
              u2.nombre AS repartidor_retiro_nombre,
