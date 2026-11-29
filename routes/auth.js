@@ -27,11 +27,24 @@ router.post('/register', async (req, res) => {
   }
 });
 
-// Login
+// Login (permite email o nombre de usuario)
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
-    const result = await db.query('SELECT * FROM usuarios WHERE email=$1 AND activo=true', [email]);
+    const { email, usuario, username, password } = req.body;
+    const loginIdentificador = (usuario || username || email || '').trim();
+    if (!loginIdentificador || !password) {
+      return res.status(400).json({ error: 'Ingresa tu usuario/correo y contraseña' });
+    }
+
+    const result = await db.query(
+      `SELECT * FROM usuarios 
+       WHERE (
+         LOWER(email) = LOWER($1) 
+         OR (usuario IS NOT NULL AND LOWER(usuario) = LOWER($1))
+         OR (rol = 'repartidor' AND LOWER(nombre) = LOWER($1))
+       ) AND activo=true`,
+      [loginIdentificador]
+    );
     if (!result.rows.length) return res.status(401).json({ error: 'Credenciales incorrectas' });
 
     const user = result.rows[0];
@@ -97,25 +110,36 @@ router.put('/change-password', auth, async (req, res) => {
   }
 });
 
-// Crear repartidor / despachador (solo administradores)
+// Crear repartidor / despachador (solo con usuario y contraseña, sin necesidad de correo)
 router.post('/repartidores', admin, async (req, res) => {
   try {
-    const { nombre, email, password, telefono } = req.body;
-    if (!nombre || !email || !password) {
-      return res.status(400).json({ error: 'Nombre, email y contraseña son obligatorios' });
+    const { nombre, usuario, password, telefono } = req.body;
+    const userNombre = (nombre || '').trim();
+    const userAlias = (usuario || nombre || '').trim().toLowerCase();
+
+    if (!userNombre || !password) {
+      return res.status(400).json({ error: 'Nombre de usuario y contraseña son obligatorios' });
     }
 
-    const existe = await db.query('SELECT id FROM usuarios WHERE LOWER(email) = LOWER($1)', [email.trim()]);
+    // Verificar si ya existe usuario o nombre
+    const existe = await db.query(
+      `SELECT id FROM usuarios 
+       WHERE (usuario IS NOT NULL AND LOWER(usuario) = LOWER($1))
+          OR (rol = 'repartidor' AND LOWER(nombre) = LOWER($2))`,
+      [userAlias, userNombre]
+    );
     if (existe.rows.length) {
-      return res.status(409).json({ error: 'Ya existe un usuario con este correo electrónico' });
+      return res.status(409).json({ error: 'Ya existe un repartidor con este nombre o usuario' });
     }
 
     const hash = await bcrypt.hash(password.trim(), 10);
+    const dummyEmail = `${userAlias.replace(/[^a-z0-9]/g, '') || 'rep'}_${Date.now()}@despacho.local`;
+
     const result = await db.query(
-      `INSERT INTO usuarios (nombre, email, password_hash, telefono, rol, activo)
-       VALUES ($1, $2, $3, $4, 'repartidor', true)
-       RETURNING id, nombre, email, telefono, rol, activo, creado_en`,
-      [nombre.trim(), email.trim().toLowerCase(), hash, telefono ? telefono.trim() : null]
+      `INSERT INTO usuarios (nombre, usuario, email, password_hash, telefono, rol, activo)
+       VALUES ($1, $2, $3, $4, $5, 'repartidor', true)
+       RETURNING id, nombre, usuario, email, telefono, rol, activo, creado_en`,
+      [userNombre, userAlias, dummyEmail, hash, telefono ? telefono.trim() : null]
     );
 
     res.status(201).json({
@@ -131,29 +155,35 @@ router.post('/repartidores', admin, async (req, res) => {
 router.put('/repartidores/:id', admin, async (req, res) => {
   try {
     const { id } = req.params;
-    const { nombre, email, telefono, password, activo } = req.body;
+    const { nombre, usuario, telefono, password, activo } = req.body;
 
     const existRes = await db.query('SELECT * FROM usuarios WHERE id = $1', [id]);
     if (!existRes.rows.length) {
       return res.status(404).json({ error: 'Usuario no encontrado' });
     }
 
-    if (email) {
-      const emailCheck = await db.query('SELECT id FROM usuarios WHERE LOWER(email) = LOWER($1) AND id != $2', [email.trim(), id]);
-      if (emailCheck.rows.length) {
-        return res.status(409).json({ error: 'El correo electrónico ya está en uso por otro usuario' });
+    const userAlias = (usuario || nombre || '').trim().toLowerCase();
+    if (userAlias) {
+      const userCheck = await db.query(
+        `SELECT id FROM usuarios 
+         WHERE ((usuario IS NOT NULL AND LOWER(usuario) = LOWER($1)) OR (rol = 'repartidor' AND LOWER(nombre) = LOWER($2))) 
+           AND id != $3`,
+        [userAlias, (nombre || '').trim(), id]
+      );
+      if (userCheck.rows.length) {
+        return res.status(409).json({ error: 'El nombre de usuario ya está en uso' });
       }
     }
 
     let updateFields = ['nombre = COALESCE($1, nombre)', 'telefono = COALESCE($2, telefono)', 'activo = COALESCE($3, activo)'];
     let params = [nombre ? nombre.trim() : null, telefono ? telefono.trim() : null, activo !== undefined ? activo : null];
 
-    if (email) {
-      params.push(email.trim().toLowerCase());
-      updateFields.push(`email = $${params.length}`);
+    if (userAlias) {
+      params.push(userAlias);
+      updateFields.push(`usuario = $${params.length}`);
     }
 
-    if (password && password.trim().length >= 6) {
+    if (password && password.trim().length >= 4) {
       const newHash = await bcrypt.hash(password.trim(), 10);
       params.push(newHash);
       updateFields.push(`password_hash = $${params.length}`);
@@ -164,7 +194,7 @@ router.put('/repartidores/:id', admin, async (req, res) => {
       UPDATE usuarios 
       SET ${updateFields.join(', ')} 
       WHERE id = $${params.length} 
-      RETURNING id, nombre, email, telefono, rol, activo, creado_en
+      RETURNING id, nombre, usuario, email, telefono, rol, activo, creado_en
     `;
     const result = await db.query(query, params);
 

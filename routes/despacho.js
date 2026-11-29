@@ -323,7 +323,7 @@ router.put('/reserva/:id/asignar', admin, async (req, res) => {
 router.get('/repartidores', auth, async (req, res) => {
   try {
     const result = await db.query(`
-      SELECT id, nombre, email, telefono, rol, activo
+      SELECT id, nombre, usuario, email, telefono, rol, activo
       FROM usuarios
       WHERE rol IN ('repartidor', 'admin') AND activo = true
       ORDER BY nombre ASC
