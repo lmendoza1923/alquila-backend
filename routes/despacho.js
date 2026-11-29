@@ -366,6 +366,7 @@ router.get('/alertas-count', auth, async (req, res) => {
       SELECT COUNT(DISTINCT h.reserva_id) AS total_alertas
       FROM reserva_despacho_historial h
       WHERE jsonb_array_length(h.faltantes) > 0
+        AND COALESCE(h.resuelto, false) = false
     `;
     const result = await db.query(query);
     const total = parseInt(result.rows[0]?.total_alertas || 0, 10);
@@ -388,6 +389,9 @@ router.get('/reporte-perdidas', admin, async (req, res) => {
              h.usuario_nombre,
              h.observaciones,
              h.faltantes,
+             COALESCE(h.resuelto, false) AS resuelto,
+             h.resuelto_en,
+             h.resuelto_por,
              r.id AS reserva_id,
              r.nombre_cliente,
              r.alias_cliente,
@@ -403,12 +407,64 @@ router.get('/reporte-perdidas', admin, async (req, res) => {
       LEFT JOIN usuarios u_ent ON u_ent.id = r.repartidor_entrega_id
       LEFT JOIN usuarios u_ret ON u_ret.id = r.repartidor_retiro_id
       WHERE jsonb_array_length(h.faltantes) > 0
-      ORDER BY h.fecha_hora DESC
+      ORDER BY COALESCE(h.resuelto, false) ASC, h.fecha_hora DESC
     `;
     const result = await db.query(query);
     res.json(result.rows);
   } catch (err) {
     console.error('[Despacho] Error en /reporte-perdidas:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * Marcar una alerta de faltante específica como resuelta / descartada (Admin)
+ */
+router.put('/historial/:id/resolver', admin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { resuelto = true } = req.body;
+    const usuarioNombre = req.user?.nombre || 'Administrador';
+
+    const result = await db.query(`
+      UPDATE reserva_despacho_historial
+      SET resuelto = $1,
+          resuelto_en = CASE WHEN $1 = true THEN NOW() ELSE NULL END,
+          resuelto_por = CASE WHEN $1 = true THEN $2 ELSE NULL END
+      WHERE id = $3
+      RETURNING *
+    `, [resuelto, usuarioNombre, id]);
+
+    if (!result.rows.length) {
+      return res.status(404).json({ error: 'Registro de historial no encontrado.' });
+    }
+
+    res.json({ message: 'Alerta actualizada correctamente.', historial: result.rows[0] });
+  } catch (err) {
+    console.error('[Despacho] Error en /historial/:id/resolver:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * Limpiar / restablecer todas las alertas de faltantes pendientes (Admin)
+ */
+router.post('/alertas/limpiar-todas', admin, async (req, res) => {
+  try {
+    const usuarioNombre = req.user?.nombre || 'Administrador';
+    const result = await db.query(`
+      UPDATE reserva_despacho_historial
+      SET resuelto = true,
+          resuelto_en = NOW(),
+          resuelto_por = $1
+      WHERE jsonb_array_length(faltantes) > 0
+        AND COALESCE(resuelto, false) = false
+      RETURNING id
+    `, [usuarioNombre]);
+
+    res.json({ message: 'Todas las alertas de faltantes han sido marcadas como resueltas.', actualizadas: result.rowCount });
+  } catch (err) {
+    console.error('[Despacho] Error en /alertas/limpiar-todas:', err);
     res.status(500).json({ error: err.message });
   }
 });
