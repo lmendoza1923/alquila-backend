@@ -512,7 +512,7 @@ router.get('/', auth, async (req, res) => {
                            'mueble_id', rci.mueble_id,
                            'nombre', m2.nombre,
                            'cantidad', rci.cantidad
-                         )
+                         ) ORDER BY m2.nombre ASC
                        ), '[]')
                        FROM reserva_combo_items rci
                        JOIN muebles m2 ON m2.id = rci.mueble_id
@@ -557,7 +557,7 @@ router.get('/', auth, async (req, res) => {
                            'mueble_id', rci.mueble_id,
                            'nombre', m2.nombre,
                            'cantidad', rci.cantidad
-                         )
+                         ) ORDER BY m2.nombre ASC
                        ), '[]')
                        FROM reserva_combo_items rci
                        JOIN muebles m2 ON m2.id = rci.mueble_id
@@ -606,7 +606,7 @@ router.get('/contrato-publico/:id', async (req, res) => {
                          'mueble_id', rci.mueble_id,
                          'nombre', m2.nombre,
                          'cantidad', rci.cantidad
-                       )
+                       ) ORDER BY m2.nombre ASC
                      ), '[]'::json)
                      FROM reserva_combo_items rci
                      JOIN muebles m2 ON m2.id = rci.mueble_id
@@ -638,7 +638,8 @@ router.get('/contrato-publico/:id', async (req, res) => {
             `SELECT ci.mueble_id, ci.cantidad, m.nombre
              FROM combo_items ci
              JOIN muebles m ON m.id = ci.mueble_id
-             WHERE ci.combo_id = $1`,
+             WHERE ci.combo_id = $1
+             ORDER BY m.nombre ASC`,
             [item.combo_id]
           );
           item.componentes = compRes.rows;

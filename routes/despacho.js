@@ -93,7 +93,7 @@ router.get('/entregas', auth, async (req, res) => {
                          'mueble_id', rci.mueble_id,
                          'nombre', m2.nombre,
                          'cantidad', rci.cantidad
-                       )
+                       ) ORDER BY m2.nombre ASC
                      ), '[]')
                      FROM reserva_combo_items rci
                      JOIN muebles m2 ON m2.id = rci.mueble_id
@@ -172,6 +172,7 @@ router.get('/reserva/:id', auth, async (req, res) => {
           FROM reserva_combo_items rci
           JOIN muebles m ON m.id = rci.mueble_id
           WHERE rci.reserva_id = $1 AND rci.combo_id = $2
+          ORDER BY m.nombre ASC
         `, [id, it.combo_id]);
         componentes = compRes.rows;
       }
