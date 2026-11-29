@@ -12,9 +12,9 @@ router.get('/entregas', auth, async (req, res) => {
     const esAdmin = req.user.rol === 'admin';
     const userId = req.user.id;
 
-    // Regla 1: Si es repartidor, solo se le permite ver la fecha actual (HOY)
+    // Fecha de consulta (permite a repartidores y administradores revisar cualquier fecha seleccionada)
     const todayStr = new Date().toLocaleDateString('en-CA');
-    const fechaEfectiva = esAdmin ? (fecha || todayStr) : todayStr;
+    const fechaEfectiva = fecha || todayStr;
 
     let whereConditions = ["r.estado != 'cancelada'"];
     let params = [];
