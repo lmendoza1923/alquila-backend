@@ -116,6 +116,24 @@ db.query(`
     usuario_id VARCHAR(255),
     fecha TIMESTAMP DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE TABLE IF NOT EXISTS reserva_despacho_historial (
+    id SERIAL PRIMARY KEY,
+    reserva_id UUID REFERENCES reservas(id) ON DELETE CASCADE,
+    tipo_proceso VARCHAR(50) NOT NULL,
+    usuario_id UUID,
+    usuario_nombre VARCHAR(255),
+    checklist JSONB DEFAULT '[]'::jsonb,
+    observaciones TEXT,
+    faltantes JSONB DEFAULT '[]'::jsonb,
+    fecha_hora TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    resuelto BOOLEAN DEFAULT false,
+    resuelto_en TIMESTAMP,
+    resuelto_por VARCHAR(255),
+    firma_digital TEXT
+  );
+  ALTER TABLE reserva_despacho_historial ADD COLUMN IF NOT EXISTS firma_digital TEXT;
+  ALTER TABLE reservas ADD COLUMN IF NOT EXISTS firma_entrega TEXT;
+  ALTER TABLE reservas ADD COLUMN IF NOT EXISTS firma_entrega_en TIMESTAMP;
 `).then(async () => {
   // Crear sucursal principal por defecto si no existe ninguna
   try {

@@ -199,13 +199,15 @@ router.post('/reserva/:id/paso', auth, async (req, res) => {
   try {
     await client.query('BEGIN');
     const { id } = req.params;
-    const { tipo_proceso, checklist, observaciones, faltantes } = req.body;
+    const { tipo_proceso, checklist, observaciones, faltantes, firma_digital } = req.body;
 
     if (!['carga', 'entrega', 'retiro'].includes(tipo_proceso)) {
+      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'Tipo de proceso inválido. Debe ser: carga, entrega o retiro.' });
     }
 
     if (!Array.isArray(checklist) || checklist.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(400).json({ error: 'El checklist no puede estar vacío.' });
     }
 
@@ -229,6 +231,17 @@ router.post('/reserva/:id/paso', auth, async (req, res) => {
       });
     }
 
+    // 2.1 Validación obligatoria de firma digital para ENTREGA
+    const firmaLimpia = typeof firma_digital === 'string' ? firma_digital.trim() : '';
+    if (tipo_proceso === 'entrega') {
+      if (!firmaLimpia || !firmaLimpia.startsWith('data:image/') || firmaLimpia.length < 100) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          error: 'La firma digital de quien recibe es obligatoria para confirmar la entrega.'
+        });
+      }
+    }
+
     // 3. Obtener nombre del usuario que realiza la acción
     const userRes = await client.query('SELECT nombre FROM usuarios WHERE id = $1', [req.user.id]);
     const usuarioNombre = userRes.rows.length ? userRes.rows[0].nombre : (req.user.nombre || 'Usuario');
@@ -247,8 +260,8 @@ router.post('/reserva/:id/paso', auth, async (req, res) => {
     // 5. Guardar en tabla de historial
     const insertQuery = `
       INSERT INTO reserva_despacho_historial 
-        (reserva_id, tipo_proceso, usuario_id, usuario_nombre, checklist, observaciones, faltantes, fecha_hora)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+        (reserva_id, tipo_proceso, usuario_id, usuario_nombre, checklist, observaciones, faltantes, firma_digital, fecha_hora)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
       RETURNING *
     `;
     const histRes = await client.query(insertQuery, [
@@ -258,14 +271,22 @@ router.post('/reserva/:id/paso', auth, async (req, res) => {
       usuarioNombre,
       JSON.stringify(checklist),
       observaciones || '',
-      JSON.stringify(faltantes || [])
+      JSON.stringify(faltantes || []),
+      tipo_proceso === 'entrega' ? firmaLimpia : null
     ]);
 
-    // 6. Actualizar estado de despacho en reservas
-    await client.query(
-      'UPDATE reservas SET estado_despacho = $1 WHERE id = $2',
-      [nuevoEstadoDespacho, id]
-    );
+    // 6. Actualizar estado de despacho (y firma de entrega si aplica) en reservas
+    if (tipo_proceso === 'entrega') {
+      await client.query(
+        'UPDATE reservas SET estado_despacho = $1, firma_entrega = $2, firma_entrega_en = NOW() WHERE id = $3',
+        [nuevoEstadoDespacho, firmaLimpia, id]
+      );
+    } else {
+      await client.query(
+        'UPDATE reservas SET estado_despacho = $1 WHERE id = $2',
+        [nuevoEstadoDespacho, id]
+      );
+    }
 
     await client.query('COMMIT');
     res.status(201).json({
